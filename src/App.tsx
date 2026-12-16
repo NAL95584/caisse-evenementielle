@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AppState, Order, OrderLine, Product, Profile } from './lib/types.ts';
 import { PAYMENT_METHODS } from './lib/types.ts';
 import {
-  adjustStock, cancelOrder, computeStats, correctPendingOrder, createOrder, eur,
+  adjustStock, cancelOrder, claimOrder, computeStats, correctPendingOrder, createOrder, eur,
   finalizeOrder, linesTotal, refundedFor, refundOrder, setEventStatus, toCsv, uid,
 } from './lib/logic.ts';
 import { seedState } from './lib/seed.ts';
@@ -185,9 +185,16 @@ export default function App() {
   const cartTotal = linesTotal(cartLines);
   const cartCount = cartLines.reduce((s, l) => s + l.quantity, 0);
 
-  const pendingOrders = state.orders.filter((o) =>
-    o.eventId === currentEvent?.id && o.status === 'pending' && (isModerator || o.sellerId === currentUserId));
-  const sellerName = (id: string) => state.profiles.find((p) => p.id === id)?.name || 'Vendeur inconnu';
+  const pendingOrders = state.orders.filter((o) => {
+    if (o.eventId !== currentEvent?.id || o.status !== 'pending') return false;
+    if (isModerator) return true;
+    if (o.sellerId === currentUserId) return true;
+    // Commande client : visible par tous tant qu'elle n'est pas prise,
+    // puis uniquement par le vendeur qui s'en occupe.
+    if (o.source === 'client' && (!o.claimedBy || o.claimedBy === currentUserId)) return true;
+    return false;
+  });
+  const sellerName = (id: string) => id === 'client' ? 'Client (QR code)' : state.profiles.find((p) => p.id === id)?.name || 'Vendeur inconnu';
 
   const addToCart = (p: Product) => {
     if (currentEvent?.status !== 'open') { showToast("L'événement n'est pas ouvert aux ventes."); return; }
@@ -222,6 +229,29 @@ export default function App() {
       setCart({}); setTableNumber(''); setCartOpenMobile(false);
     }
   };
+
+  const isClientMode = new URLSearchParams(window.location.search).get('client') === '1';
+  if (isClientMode && currentEvent) {
+    return (
+      <ClientPage
+        state={state}
+        eventId={currentEvent.id}
+        eventName={currentEvent.name}
+        eventStatus={currentEvent.status}
+        syncStatus={syncStatus}
+        sellerName={sellerName}
+        onSubmit={(lines, table, name) => {
+          const result = createOrder(state, {
+            eventId: currentEvent.id, tableNumber: table, sellerId: 'client',
+            sellerName: name || 'Client', lines, customerName: name, source: 'client',
+          });
+          if (result.error) return { error: result.error };
+          setState(result.state);
+          return { order: result.order };
+        }}
+      />
+    );
+  }
 
   if (!currentUser) {
     return (
@@ -380,7 +410,9 @@ export default function App() {
 
         {tab === 'attente' && (
           <PendingOrders
-            orders={pendingOrders} sellerName={sellerName} isModerator={!!isModerator}
+            orders={pendingOrders} sellerName={sellerName} isModerator={!!isModerator} currentUserId={currentUser.id}
+            onClaim={(order) => apply(claimOrder(state, order.id, currentUser.id, currentUser.name),
+              `C'est toi qui t'occupes de ${order.number} (table ${order.tableNumber}). Les autres vendeurs ne peuvent plus la prendre.`)}
             onFinalize={(order, method) => apply(finalizeOrder(state, order.id, method, currentUser.name), `${order.number} finalisée · ${eur(order.totalCents)} · ${method}`)}
             onCancel={(order) => setConfirmBox({
               title: 'Annuler cette commande ?',
@@ -561,6 +593,8 @@ function PendingOrders(props: {
   orders: Order[];
   sellerName: (id: string) => string;
   isModerator: boolean;
+  currentUserId: string;
+  onClaim: (order: Order) => void;
   onFinalize: (order: Order, method: string) => void;
   onCancel: (order: Order) => void;
   onCorrect: (order: Order, table: string, lines: OrderLine[]) => void;
@@ -570,17 +604,34 @@ function PendingOrders(props: {
   const [editTable, setEditTable] = useState('');
   const [editLines, setEditLines] = useState<OrderLine[]>([]);
 
-  if (props.orders.length === 0) return <p className="empty">Aucune commande en attente.</p>;
+  if (props.orders.length === 0) return <p className="empty">Aucune commande à payer pour le moment. Les commandes envoyées par les clients avec le QR code apparaîtront ici.</p>;
   return (
     <section className="cards-list">
       {props.orders.map((order) => (
         <article key={order.id} className="card">
           <div className="card-head">
             <strong>{order.number}</strong>
-            <span>Table {order.tableNumber} · {props.sellerName(order.sellerId)} · {fmtDate(order.createdAt)}</span>
+            <span>
+              {order.source === 'client'
+                ? <>📱 <strong>Commande client</strong>{order.customerName ? ` · ${order.customerName}` : ''} · Table {order.tableNumber}</>
+                : <>Table {order.tableNumber} · {props.sellerName(order.sellerId)}</>}
+              {' '}· {fmtDate(order.createdAt)}
+            </span>
             <strong className="price">{eur(order.totalCents)}</strong>
           </div>
           <OrderLinesList order={order} />
+          {order.source === 'client' && !order.claimedBy && (
+            <button className="btn gold big" onClick={() => props.onClaim(order)}>
+              🙋 Je m'en occupe (premier arrivé, premier servi)
+            </button>
+          )}
+          {order.source === 'client' && order.claimedBy && (
+            <p className="muted">
+              {order.claimedBy === props.currentUserId
+                ? '✅ C\'est toi qui t\'en occupes : va à la table pour le paiement, puis finalise ici.'
+                : `🙂 Prise en charge par ${props.sellerName(order.claimedBy)}`}
+            </p>
+          )}
           {editing === order.id ? (
             <div className="edit-box">
               <label className="field">Table<input value={editTable} onChange={(e) => setEditTable(e.target.value)} /></label>
@@ -599,7 +650,7 @@ function PendingOrders(props: {
                 <button className="btn ghost" onClick={() => setEditing(null)}>Retour</button>
               </div>
             </div>
-          ) : (
+          ) : (order.source === 'client' && !order.claimedBy) ? null : (
             <div className="row-actions">
               <select value={methods[order.id] || PAYMENT_METHODS[0]} onChange={(e) => setMethods({ ...methods, [order.id]: e.target.value })}>
                 {PAYMENT_METHODS.map((m) => <option key={m} value={m}>{m}</option>)}
@@ -1180,5 +1231,155 @@ function SettingsAdmin(props: {
         </div>
       </div>
     </section>
+  );
+}
+
+/** Page client ouverte par le QR code des tables : commander sans compte, sans accès au reste. */
+function ClientPage(props: {
+  state: AppState;
+  eventId: string;
+  eventName: string;
+  eventStatus: string;
+  syncStatus: SyncStatus;
+  sellerName: (id: string) => string;
+  onSubmit: (lines: OrderLine[], table: string, name: string) => { order?: Order; error?: string };
+}) {
+  const [cart, setCart] = useState<Record<string, number>>({});
+  const [table, setTable] = useState('');
+  const [name, setName] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('all');
+  const [message, setMessage] = useState<string | null>(null);
+  const [lastOrderId, setLastOrderId] = useState<string | null>(() => localStorage.getItem('caisse-client-order'));
+
+  const products = props.state.products.filter((p) => p.eventId === props.eventId && p.active);
+  const categories = props.state.categories.filter((c) => c.eventId === props.eventId);
+  const visible = products.filter((p) => categoryFilter === 'all' || p.categoryId === categoryFilter);
+  const lines: OrderLine[] = Object.entries(cart)
+    .filter(([, qty]) => qty > 0)
+    .map(([productId, quantity]) => {
+      const p = products.find((x) => x.id === productId)!;
+      return { productId, name: p?.name || '', unitPriceCents: p?.priceCents || 0, quantity };
+    })
+    .filter((l) => l.name);
+  const total = linesTotal(lines);
+  const count = lines.reduce((s, l) => s + l.quantity, 0);
+  const lastOrder = lastOrderId ? props.state.orders.find((o) => o.id === lastOrderId) : undefined;
+
+  const setQty = (product: Product, qty: number) => {
+    if (qty > product.stock) { setMessage(`Il ne reste que ${product.stock} × ${product.name}.`); return; }
+    const next = { ...cart };
+    if (qty <= 0) delete next[product.id]; else next[product.id] = qty;
+    setCart(next);
+  };
+
+  const send = () => {
+    if (lines.length === 0) { setMessage('Choisis au moins un produit.'); return; }
+    if (!table.trim() && !name.trim()) { setMessage('Indique ton numéro de table (ou ton prénom) pour qu\'on te retrouve.'); return; }
+    const result = props.onSubmit(lines, table.trim(), name.trim());
+    if (result.error) { setMessage(result.error); return; }
+    if (result.order) {
+      localStorage.setItem('caisse-client-order', result.order.id);
+      setLastOrderId(result.order.id);
+      setCart({});
+      setMessage(null);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
+  return (
+    <div className="app client-app">
+      <header className="topbar">
+        <div>
+          <div className="brand">🧾 {props.eventName}</div>
+          <div className="event-line">Commande depuis ta table, on s'occupe du reste.</div>
+        </div>
+        <span className={`sync sync-${props.syncStatus}`}>
+          {props.syncStatus === 'synced' ? '✓ En ligne' : props.syncStatus === 'pending' ? 'Envoi…' : 'Connexion…'}
+        </span>
+      </header>
+
+      {props.eventStatus !== 'open' && (
+        <div className="banner warn">Les commandes sont fermées pour le moment. Adresse-toi à un vendeur.</div>
+      )}
+
+      {lastOrder && (
+        <section className="card" style={{ marginTop: 16, borderColor: 'var(--gold)' }}>
+          <h3>Ta commande {lastOrder.number} · {eur(lastOrder.totalCents)}</h3>
+          <OrderLinesList order={lastOrder} />
+          <p>
+            {lastOrder.status === 'finalized' && '🎉 Commande terminée et payée. Merci !'}
+            {lastOrder.status === 'cancelled' && 'Cette commande a été annulée. Adresse-toi à un vendeur si besoin.'}
+            {lastOrder.status === 'pending' && !lastOrder.claimedBy && '✅ Commande bien reçue ! Un vendeur va s\'en occuper, reste à ta table.'}
+            {lastOrder.status === 'pending' && lastOrder.claimedBy &&
+              `🙂 ${props.sellerName(lastOrder.claimedBy)} s'occupe de ta commande : il arrive à ta table pour le paiement.`}
+          </p>
+          {lastOrder.status !== 'pending' && (
+            <button className="btn primary" onClick={() => { localStorage.removeItem('caisse-client-order'); setLastOrderId(null); }}>
+              Passer une nouvelle commande
+            </button>
+          )}
+        </section>
+      )}
+
+      <h2 className="simple-title" style={{ marginTop: 20 }}>Que veux-tu commander ?</h2>
+      <div className="chips" style={{ marginBottom: 14 }}>
+        <button className={categoryFilter === 'all' ? 'chip active' : 'chip'} onClick={() => setCategoryFilter('all')}>Tout</button>
+        {categories.map((c) => (
+          <button key={c.id} className={categoryFilter === c.id ? 'chip active' : 'chip'} onClick={() => setCategoryFilter(c.id)}>{c.name}</button>
+        ))}
+      </div>
+
+      <div className="product-grid">
+        {visible.map((p) => (
+          <div key={p.id} className="product-card" style={{ cursor: 'default' }}>
+            <ProductImage product={p} />
+            <div className="product-body">
+              <div className="product-name">{p.name}</div>
+              <div className="product-desc">{p.description}</div>
+              <div className="product-meta">
+                <span className="price">{eur(p.priceCents)}</span>
+                {p.stock <= 0
+                  ? <span className="stock out">Épuisé</span>
+                  : (
+                    <span className="qty-controls">
+                      <button onClick={() => setQty(p, (cart[p.id] || 0) - 1)} aria-label="Retirer">−</button>
+                      <strong>{cart[p.id] || 0}</strong>
+                      <button onClick={() => setQty(p, (cart[p.id] || 0) + 1)} aria-label="Ajouter">+</button>
+                    </span>
+                  )}
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <section className="card" id="panier-client" style={{ marginTop: 20 }}>
+        <h3>Ton panier</h3>
+        {lines.length === 0 && <p className="empty">Touche « + » sur les produits que tu veux.</p>}
+        {lines.map((l) => (
+          <div key={l.productId} className="kv"><span>{l.quantity} × {l.name}</span><strong>{eur(l.unitPriceCents * l.quantity)}</strong></div>
+        ))}
+        <div className="cart-total"><span>Total à payer au vendeur</span><strong>{eur(total)}</strong></div>
+        <div className="form-row">
+          <label className="field">Numéro de table
+            <input value={table} onChange={(e) => setTable(e.target.value)} placeholder="Ex. 12" inputMode="numeric" />
+          </label>
+          <label className="field">Ton prénom
+            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex. Karim" />
+          </label>
+        </div>
+        {message && <div className="banner warn">{message}</div>}
+        <button className="btn gold big" disabled={lines.length === 0 || props.eventStatus !== 'open'} onClick={send}>
+          📩 Envoyer ma commande ({eur(total)})
+        </button>
+        <p className="muted small">Tu paieras directement au vendeur qui viendra à ta table. Aucun paiement en ligne, aucun compte à créer.</p>
+      </section>
+
+      {count > 0 && (
+        <a className="cart-bar" href="#panier-client" style={{ textAlign: 'center', textDecoration: 'none' }}>
+          Voir mon panier · {count} article(s) · {eur(total)}
+        </a>
+      )}
+    </div>
   );
 }
