@@ -6,7 +6,7 @@ export function seedState(): AppState {
   const eventId = 'evt-demo';
   return {
     profiles: [
-      { id: 'u-moderateur', name: 'Modérateur', email: 'moderateur@demo.fr', role: 'moderator', canViewStats: true, active: true },
+      { id: 'u-moderateur', name: 'Modérateur', email: 'moderateur@demo.fr', role: 'moderator', canViewStats: true, active: true, pin: '1234' },
       { id: 'u-vendeur1', name: 'Vendeur 1', email: 'vendeur1@demo.fr', role: 'seller', canViewStats: true, active: true },
       { id: 'u-vendeur2', name: 'Vendeur 2', email: 'vendeur2@demo.fr', role: 'seller', canViewStats: false, active: true },
     ],
