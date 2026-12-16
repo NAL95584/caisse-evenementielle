@@ -26,7 +26,7 @@ export interface Result {
 
 export function createOrder(
   input: AppState,
-  opts: { eventId: string; tableNumber: string; sellerId: string; sellerName: string; lines: OrderLine[] },
+  opts: { eventId: string; tableNumber: string; sellerId: string; sellerName: string; lines: OrderLine[]; customerName?: string; source?: 'seller' | 'client' },
 ): Result & { order?: Order } {
   const state = clone(input);
   const ev = state.events.find((e) => e.id === opts.eventId);
@@ -44,10 +44,14 @@ export function createOrder(
     lines: opts.lines,
     totalCents: linesTotal(opts.lines),
     paymentMethod: null,
+    customerName: opts.customerName?.trim() || '',
+    source: opts.source || 'seller',
+    claimedBy: opts.source === 'client' ? null : opts.sellerId,
+    claimedAt: opts.source === 'client' ? null : nowIso(),
     createdAt: nowIso(),
     finalizedAt: null,
     cancelledAt: null,
-    history: [{ at: nowIso(), actor: opts.sellerName, action: 'Création', details: 'Commande mise en attente' }],
+    history: [{ at: nowIso(), actor: opts.sellerName, action: 'Création', details: opts.source === 'client' ? 'Commande envoyée par le client (QR code)' : 'Commande mise en attente' }],
   };
   state.orders.unshift(order);
   audit(state, opts.eventId, opts.sellerName, 'Commande créée', `${order.number} · table ${order.tableNumber} · ${eur(order.totalCents)}`);
@@ -302,4 +306,31 @@ export function toCsv(rows: (string | number)[][]): string {
   return rows
     .map((row) => row.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(';'))
     .join('\n');
+}
+
+
+/**
+ * Prise en charge d'une commande client par un vendeur.
+ * Le premier qui clique la verrouille : les autres ne peuvent plus la prendre,
+ * ce qui évite les doublons et les confusions.
+ */
+export function claimOrder(
+  input: AppState,
+  orderId: string,
+  sellerId: string,
+  sellerName: string,
+): Result {
+  const state = clone(input);
+  const order = state.orders.find((o) => o.id === orderId);
+  if (!order) return { state: input, error: 'Commande introuvable.' };
+  if (order.status !== 'pending') return { state: input, error: 'Cette commande est déjà terminée.' };
+  if (order.claimedBy && order.claimedBy !== sellerId) {
+    return { state: input, error: 'Trop tard : un autre vendeur s\'en occupe déjà.' };
+  }
+  if (order.claimedBy === sellerId) return { state: input };
+  order.claimedBy = sellerId;
+  order.claimedAt = nowIso();
+  order.history.push({ at: nowIso(), actor: sellerName, action: 'Prise en charge', details: `${sellerName} s'occupe de cette commande` });
+  audit(state, order.eventId, sellerName, 'Commande prise en charge', `${order.number} · table ${order.tableNumber}`);
+  return { state };
 }
