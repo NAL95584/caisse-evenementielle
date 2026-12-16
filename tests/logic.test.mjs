@@ -125,3 +125,32 @@ test('statistiques par vendeur et panier moyen', () => {
   assert.equal(stats.averageBasketCents, 950);
   assert.equal(stats.itemsSold, 2);
 });
+
+import { claimOrder } from '../src/lib/logic.ts';
+
+test('commande client QR : premier vendeur qui clique la verrouille', () => {
+  let s = seedState();
+  const c = createOrder(s, {
+    eventId: s.currentEventId, tableNumber: '12', sellerId: 'client', sellerName: 'Karim',
+    lines: lines(s, 'Burger maison', 1), customerName: 'Karim', source: 'client',
+  });
+  assert.equal(c.error, undefined);
+  s = c.state;
+  assert.equal(s.orders[0].claimedBy, null, 'pas encore prise en charge');
+  assert.equal(computeStats(s, s.currentEventId).grossCents, 0, 'pas encore une vente');
+
+  const claim1 = claimOrder(s, c.order.id, 'u-vendeur1', 'Vendeur 1');
+  assert.equal(claim1.error, undefined);
+  s = claim1.state;
+  assert.equal(s.orders[0].claimedBy, 'u-vendeur1');
+
+  const claim2 = claimOrder(s, c.order.id, 'u-vendeur2', 'Vendeur 2');
+  assert.match(claim2.error, /autre vendeur/, 'le deuxième vendeur ne peut plus la prendre');
+
+  const again = claimOrder(s, c.order.id, 'u-vendeur1', 'Vendeur 1');
+  assert.equal(again.error, undefined, 're-cliquer pour soi-même ne casse rien');
+
+  s = finalizeOrder(s, c.order.id, 'Espèces', 'Vendeur 1').state;
+  assert.equal(computeStats(s, s.currentEventId).netCents, 950);
+  assert.match(claimOrder(s, c.order.id, 'u-vendeur2', 'Vendeur 2').error, /déjà terminée/);
+});
