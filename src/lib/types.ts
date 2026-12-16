@@ -9,6 +9,7 @@ export interface Profile {
   role: Role;
   canViewStats: boolean;
   active: boolean;
+  pin?: string;
 }
 
 export interface EventItem {
