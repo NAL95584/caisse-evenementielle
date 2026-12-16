@@ -1,4 +1,5 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { DEFAULT_SUPABASE } from './config.ts';
 
 export interface SupabaseConfig {
   url: string;
@@ -16,6 +17,7 @@ export function loadSupabaseConfig(): SupabaseConfig | null {
   const envUrl = import.meta.env.VITE_SUPABASE_URL as string | undefined;
   const envKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
   if (envUrl && envKey) return { url: envUrl, anonKey: envKey };
+  if (DEFAULT_SUPABASE) return DEFAULT_SUPABASE;
   try {
     const raw = localStorage.getItem(CONFIG_KEY);
     if (raw) {
