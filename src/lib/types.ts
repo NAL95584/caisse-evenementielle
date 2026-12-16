@@ -63,6 +63,10 @@ export interface Order {
   lines: OrderLine[];
   totalCents: number;
   paymentMethod?: string | null;
+  customerName?: string;
+  source?: 'seller' | 'client';
+  claimedBy?: string | null;
+  claimedAt?: string | null;
   createdAt: string;
   finalizedAt?: string | null;
   cancelledAt?: string | null;
