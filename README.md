@@ -36,11 +36,14 @@ Les montants sont calculés en centimes pour éviter les erreurs d'arrondi.
 
 ## Deux modes de fonctionnement
 
-1. **Mode démo (par défaut)** : tout fonctionne immédiatement sur un seul
-   appareil, données conservées dans le navigateur. Parfait pour tester.
-2. **Mode partagé Supabase** : les données vivent dans une base PostgreSQL
-   partagée et se synchronisent en temps réel entre les téléphones des
-   vendeurs et l'écran du modérateur. C'est le mode à utiliser le jour J.
+**Mode partagé Supabase (actif par défaut)** : le projet Supabase
+« caisse-evenementielle » (région Paris) est déjà créé et branché dans
+`src/lib/config.ts`. Les vendeurs ouvrent simplement le lien, touchent leur
+nom, et chaque vente est sauvegardée en ligne immédiatement, visible en
+temps réel par le modérateur. Le modérateur entre avec un code simple
+(1234 par défaut, modifiable dans Gérer → Réglages).
+Si la configuration Supabase est retirée, l'application repasse en mode
+démo local (données sur l'appareil uniquement).
 
 > Honnêteté technique : en mode partagé, l'application synchronise un état
 > JSON versionné (`caisse_state`) avec contrôle anti-écrasement et temps
