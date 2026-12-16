@@ -81,7 +81,7 @@ export default function App() {
 
   // Chargement + temps réel depuis Supabase
   useEffect(() => {
-    if (!sbConfig || !sbEmail) return;
+    if (!sbConfig) return;
     const sb = getSupabase(sbConfig);
     let cancelled = false;
     setSyncStatus('connecting');
@@ -95,9 +95,15 @@ export default function App() {
         setState(data.data as AppState);
         setSyncStatus('synced');
       } else {
-        const { error: insertError } = await sb.from('caisse_state').insert({ id: 'main', data: state, version: 1 });
+        const fresh = seedState();
+        const { error: insertError } = await sb.from('caisse_state').insert({ id: 'main', data: fresh, version: 1 });
         if (insertError) { setSyncStatus('error'); showToast(`Supabase : ${insertError.message}`); }
-        else { remoteVersion.current = 1; setSyncStatus('synced'); }
+        else {
+          applyingRemote.current = true;
+          remoteVersion.current = 1;
+          setState(fresh);
+          setSyncStatus('synced');
+        }
       }
     })();
     const channel = sb.channel('caisse-state')
@@ -117,7 +123,7 @@ export default function App() {
 
   // Envoi des changements vers Supabase (avec contrôle de version anti-écrasement)
   useEffect(() => {
-    if (!sbConfig || !sbEmail || remoteVersion.current === null) return;
+    if (!sbConfig || remoteVersion.current === null) return;
     if (applyingRemote.current) { applyingRemote.current = false; return; }
     setSyncStatus('pending');
     if (pushTimer.current) clearTimeout(pushTimer.current);
@@ -231,10 +237,10 @@ export default function App() {
   }
 
   const tabs: { id: Tab; label: string; badge?: number }[] = [
-    { id: 'caisse', label: 'Caisse' },
-    { id: 'attente', label: 'En attente', badge: pendingOrders.length },
-    { id: 'historique', label: 'Historique' },
-    ...(isModerator || currentUser.canViewStats ? [{ id: 'stats' as Tab, label: 'Statistiques' }] : []),
+    { id: 'caisse', label: 'Vendre' },
+    { id: 'attente', label: 'À payer', badge: pendingOrders.length },
+    { id: 'historique', label: 'Ventes' },
+    ...(isModerator || currentUser.canViewStats ? [{ id: 'stats' as Tab, label: 'Chiffres' }] : []),
     ...(isModerator ? [
       { id: 'produits' as Tab, label: 'Produits' },
       { id: 'stock' as Tab, label: 'Stock' },
@@ -257,11 +263,11 @@ export default function App() {
         </div>
         <div className="topbar-right">
           <span className={`sync sync-${syncStatus}`} title="État de synchronisation">
-            {syncStatus === 'local' && 'Mode démo local'}
+            {syncStatus === 'local' && 'Mode démo (cet appareil)'}
             {syncStatus === 'connecting' && 'Connexion…'}
-            {syncStatus === 'synced' && 'Synchronisé'}
-            {syncStatus === 'pending' && 'Synchronisation en attente…'}
-            {syncStatus === 'error' && 'Erreur de synchro'}
+            {syncStatus === 'synced' && '✓ Sauvegardé en ligne'}
+            {syncStatus === 'pending' && 'Enregistrement…'}
+            {syncStatus === 'error' && '⚠ Pas enregistré : vérifie internet'}
           </span>
           <span className="user-chip">{currentUser.name} ({isModerator ? 'Modérateur' : 'Vendeur'})</span>
           <button className="btn ghost" onClick={() => setCurrentUserId(null)}>Changer de compte</button>
@@ -270,8 +276,7 @@ export default function App() {
 
       {syncStatus === 'local' && (
         <div className="banner">
-          Mode démonstration : les données restent sur cet appareil. Pour partager les ventes entre plusieurs téléphones,
-          connecte Supabase dans Réglages (guide dans le README du projet GitHub).
+          Mode démo : les ventes restent sur cet appareil et ne sont pas partagées avec les autres téléphones.
         </div>
       )}
       {currentEvent?.status === 'closed' && (
@@ -289,10 +294,20 @@ export default function App() {
         ))}
       </nav>
 
+      {isModerator && ['produits', 'stock', 'stats', 'cloture', 'reglages'].includes(tab) && (
+        <div className="subtabs">
+          {([['produits', 'Produits'], ['stock', 'Stock'], ['stats', 'Chiffres'], ['cloture', 'Fin de journée'], ['reglages', 'Réglages']] as [Tab, string][]).map(([id, label]) => (
+            <button key={id} className={tab === id ? 'chip active' : 'chip'} onClick={() => setTab(id)}>{label}</button>
+          ))}
+        </div>
+      )}
+
       <main>
         {tab === 'caisse' && (
           <section className="caisse-layout">
             <div className="catalogue">
+              <h2 className="simple-title">Que veux-tu vendre ?</h2>
+              <p className="help-text">Touche un produit pour l'ajouter au panier, puis choisis « Payer maintenant » ou « Payer plus tard ».</p>
               <div className="toolbar">
                 <input className="search" placeholder="Rechercher un produit…" value={search} onChange={(e) => setSearch(e.target.value)} />
                 <div className="chips">
@@ -324,8 +339,8 @@ export default function App() {
             </div>
 
             <aside className={`cart-panel ${cartOpenMobile ? 'open' : ''}`}>
-              <h2>Panier</h2>
-              <label className="field">Numéro de table
+              <h2>Panier du client</h2>
+              <label className="field">Numéro de table (si besoin)
                 <input value={tableNumber} onChange={(e) => setTableNumber(e.target.value)} placeholder="Ex. 12" inputMode="numeric" />
               </label>
               {cartLines.length === 0 && <p className="empty">Touche un produit pour l'ajouter.</p>}
@@ -349,7 +364,7 @@ export default function App() {
               ))}
               <div className="cart-total"><span>Total</span><strong>{eur(cartTotal)}</strong></div>
               <button className="btn primary big" disabled={cartLines.length === 0} onClick={savePendingOrder}>
-                Enregistrer en attente
+                Payer plus tard (mettre de côté)
               </button>
               <CheckoutButtons disabled={cartLines.length === 0} onCheckout={checkoutDirect} />
               {cartLines.length > 0 && (
@@ -422,6 +437,27 @@ export default function App() {
         )}
       </main>
 
+      <nav className="bottom-nav">
+        <button className={tab === 'caisse' ? 'active' : ''} onClick={() => setTab('caisse')}>
+          <span className="nav-icon">🛒</span>Vendre
+        </button>
+        <button className={tab === 'attente' ? 'active' : ''} onClick={() => setTab('attente')}>
+          <span className="nav-icon">🧾</span>À payer{pendingOrders.length ? ` (${pendingOrders.length})` : ''}
+        </button>
+        <button className={tab === 'historique' ? 'active' : ''} onClick={() => setTab('historique')}>
+          <span className="nav-icon">📋</span>Ventes
+        </button>
+        {isModerator ? (
+          <button className={['produits', 'stock', 'stats', 'cloture', 'reglages'].includes(tab) ? 'active' : ''} onClick={() => setTab('produits')}>
+            <span className="nav-icon">⚙️</span>Gérer
+          </button>
+        ) : currentUser.canViewStats ? (
+          <button className={tab === 'stats' ? 'active' : ''} onClick={() => setTab('stats')}>
+            <span className="nav-icon">📊</span>Chiffres
+          </button>
+        ) : null}
+      </nav>
+
       {toast && <div className="toast">{toast}</div>}
       {confirmBox && (
         <div className="modal-backdrop" onClick={() => setConfirmBox(null)}>
@@ -443,12 +479,12 @@ function CheckoutButtons({ disabled, onCheckout }: { disabled: boolean; onChecko
   const [method, setMethod] = useState<string>(PAYMENT_METHODS[0]);
   return (
     <div className="checkout-box">
-      <label className="field">Moyen de paiement déclaré
+      <label className="field">Comment le client paie ?
         <select value={method} onChange={(e) => setMethod(e.target.value)}>
           {PAYMENT_METHODS.map((m) => <option key={m} value={m}>{m}</option>)}
         </select>
       </label>
-      <button className="btn gold big" disabled={disabled} onClick={() => onCheckout(method)}>Encaisser directement</button>
+      <button className="btn gold big" disabled={disabled} onClick={() => onCheckout(method)}>Payer maintenant</button>
     </div>
   );
 }
@@ -461,53 +497,50 @@ function LoginScreen(props: {
   onSbConfig: (cfg: SupabaseConfig | null) => void;
   showToast: (m: string) => void;
 }) {
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [showSb, setShowSb] = useState(false);
-  const [url, setUrl] = useState(props.sbConfig?.url || '');
-  const [anonKey, setAnonKey] = useState(props.sbConfig?.anonKey || '');
+  const [moderator, setModerator] = useState<Profile | null>(null);
+  const [pin, setPin] = useState('');
 
-  const signIn = async () => {
-    if (!props.sbConfig) { props.showToast("Configure d'abord Supabase ci-dessous."); return; }
-    const { error } = await getSupabase(props.sbConfig).auth.signInWithPassword({ email, password });
-    if (error) props.showToast(`Connexion refusée : ${error.message}`);
-    else props.showToast('Connecté à Supabase. Si ton email correspond à un profil, tu entres automatiquement.');
+  const pick = (profile: Profile) => {
+    if (profile.role === 'moderator') { setModerator(profile); setPin(''); }
+    else props.onPick(profile.id);
+  };
+
+  const checkPin = () => {
+    if (!moderator) return;
+    if (pin === (moderator.pin || '1234')) props.onPick(moderator.id);
+    else props.showToast('Code incorrect. Réessaie.');
   };
 
   return (
     <div className="login-wrap">
       <div className="login-card">
-        <h1>Caisse événementielle</h1>
-        <p className="muted">Choisis ton compte pour commencer.</p>
-        {props.profiles.map((p) => (
-          <button key={p.id} className="account-btn" onClick={() => props.onPick(p.id)}>
-            <strong>{p.name}</strong>
-            <span>{p.role === 'moderator' ? 'Modérateur — accès complet' : 'Vendeur — ses commandes uniquement'}</span>
-          </button>
-        ))}
-        <hr />
-        {props.sbEmail ? (
-          <p className="muted">Session Supabase active : {props.sbEmail}. Si aucun profil ne correspond à cet email, demande au modérateur de créer ton profil vendeur avec exactement cet email.</p>
+        <h1>🧾 Caisse événementielle</h1>
+        {props.sbConfig ? (
+          <p className="muted">✓ Les ventes sont sauvegardées en ligne automatiquement, sur tous les téléphones.</p>
+        ) : (
+          <p className="muted">Mode démo : les ventes restent sur cet appareil.</p>
+        )}
+        {!moderator ? (
+          <>
+            <p><strong>Qui es-tu ?</strong> Touche ton nom pour commencer.</p>
+            {props.profiles.map((profile) => (
+              <button key={profile.id} className="account-btn" onClick={() => pick(profile)}>
+                <strong>{profile.role === 'moderator' ? '⭐ ' : '🙂 '}{profile.name}</strong>
+                <span>{profile.role === 'moderator' ? 'Je vois toutes les ventes et je gère tout' : 'Je vends et je vois mes ventes'}</span>
+              </button>
+            ))}
+          </>
         ) : (
           <>
-            <p className="muted">Comptes partagés entre appareils (Supabase) :</p>
-            <label className="field">Email<input value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" /></label>
-            <label className="field">Mot de passe<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" /></label>
-            <button className="btn primary big" onClick={signIn}>Se connecter avec Supabase</button>
+            <p><strong>Code du modérateur</strong></p>
+            <p className="muted">Code par défaut : 1234 (modifiable dans Gérer → Réglages).</p>
+            <label className="field">Ton code
+              <input value={pin} onChange={(e) => setPin(e.target.value)} inputMode="numeric" type="password"
+                placeholder="••••" autoFocus onKeyDown={(e) => e.key === 'Enter' && checkPin()} />
+            </label>
+            <button className="btn primary big" onClick={checkPin}>Entrer</button>
+            <button className="btn ghost big" onClick={() => setModerator(null)}>Retour</button>
           </>
-        )}
-        <button className="btn ghost" onClick={() => setShowSb(!showSb)}>
-          {showSb ? 'Masquer' : 'Configurer Supabase sur cet appareil'}
-        </button>
-        {showSb && (
-          <div>
-            <label className="field">URL du projet Supabase<input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://xxxx.supabase.co" /></label>
-            <label className="field">Clé publique « anon »<input value={anonKey} onChange={(e) => setAnonKey(e.target.value)} placeholder="eyJ…" /></label>
-            <p className="muted small">La clé anon est publique et prévue pour le navigateur. Ne colle jamais la clé secrète « service_role ».</p>
-            <button className="btn gold" onClick={() => { props.onSbConfig({ url: url.trim(), anonKey: anonKey.trim() }); props.showToast('Configuration Supabase enregistrée sur cet appareil.'); }}>
-              Enregistrer la configuration
-            </button>
-          </div>
         )}
       </div>
     </div>
@@ -774,7 +807,8 @@ function ProductsAdmin(props: {
   return (
     <section className="two-cols">
       <div className="card">
-        <h3>{editing ? `Modifier « ${editing.name} »` : 'Nouveau produit'}</h3>
+        <h3>{editing ? `Modifier « ${editing.name} »` : '➕ Ajouter un produit'}</h3>
+        <p className="muted small">Nom, prix, stock : c'est tout ce qu'il faut. La photo est optionnelle.</p>
         <label className="field">Nom<input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></label>
         <label className="field">Description<input value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} /></label>
         <label className="field">Catégorie
@@ -1063,12 +1097,28 @@ function SettingsAdmin(props: {
   return (
     <section className="two-cols">
       <div className="card">
-        <h3>Comptes vendeurs et modérateurs</h3>
+        <h3>Qui peut vendre ?</h3>
+        <p className="muted small">Renomme les vendeurs avec leurs vrais prénoms : ils toucheront leur nom à l'ouverture de l'application. Le code du modérateur protège l'accès à la gestion.</p>
+        <label className="field">Code du modérateur (4 chiffres ou plus)
+          <input inputMode="numeric" defaultValue={props.state.profiles.find((x) => x.role === 'moderator')?.pin || '1234'}
+            onBlur={(e) => {
+              const value = e.target.value.trim();
+              if (value.length < 4) { props.showToast('Le code doit faire au moins 4 chiffres.'); return; }
+              const next = JSON.parse(JSON.stringify(props.state)) as AppState;
+              next.profiles.forEach((x) => { if (x.role === 'moderator') x.pin = value; });
+              props.setState(next);
+              props.showToast('Code du modérateur mis à jour.');
+            }} />
+        </label>
         {props.state.profiles.map((p) => (
           <div key={p.id} className="kv wrap">
             <span><strong>{p.name}</strong> · {p.email} · {p.role === 'moderator' ? 'Modérateur' : 'Vendeur'}{p.active ? '' : ' · désactivé'}</span>
             <span className="row-actions">
               <label className="check small"><input type="checkbox" checked={p.canViewStats} onChange={(e) => toggleProfile(p.id, { canViewStats: e.target.checked })} /> stats</label>
+              <button className="btn ghost" onClick={() => {
+                const name = window.prompt('Nouveau nom affiché :', p.name);
+                if (name && name.trim()) toggleProfile(p.id, { name: name.trim() });
+              }}>Renommer</button>
               <button className="btn ghost" onClick={() => toggleProfile(p.id, { active: !p.active })}>{p.active ? 'Désactiver' : 'Réactiver'}</button>
             </span>
           </div>
